@@ -11,6 +11,7 @@ import {
   uploadProductImage,
   generateUUID,
   isValidUUID,
+  generateSlug,
   isSupabaseConfigured,
 } from '@/lib/supabase';
 import { Product, Category, ProductHighlight } from '@/types/database';
@@ -38,6 +39,7 @@ export default function AdminProductsPage() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isToastError, setIsToastError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -46,34 +48,53 @@ export default function AdminProductsPage() {
     loadData();
   }, []);
 
-  const loadData = async () => {
+  const loadData = async (productIdToSelect?: string) => {
     setLoading(true);
-    const [p, c] = await Promise.all([
-      fetchAllProductsAdmin(),
-      fetchAllCategoriesAdmin(),
-    ]);
-    setProducts(p);
-    setCategories(c);
-    if (p.length > 0 && !selectedProduct) {
-      setSelectedProduct(p[0]);
+    try {
+      const [p, c] = await Promise.all([
+        fetchAllProductsAdmin(),
+        fetchAllCategoriesAdmin(),
+      ]);
+      setProducts(p);
+      setCategories(c);
+
+      const targetId = productIdToSelect || selectedProduct?.id;
+      const matched = p.find((prod) => prod.id === targetId);
+
+      if (matched) {
+        setSelectedProduct(matched);
+      } else if (p.length > 0) {
+        setSelectedProduct(p[0]);
+      } else {
+        setSelectedProduct(null);
+      }
+    } catch (e) {
+      console.error('Failed to load products/categories data:', e);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, isError = false) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    setIsToastError(isError);
+    setTimeout(() => {
+      setToastMessage(null);
+      setIsToastError(false);
+    }, 3800);
   };
 
   const handleAddNew = () => {
     const newId = generateUUID();
+    const defaultCat = categories[0];
     const newProduct: Product = {
       id: newId,
       title: 'New Export Commodity',
-      slug: `new-commodity-${Date.now().toString().slice(-4)}`,
+      slug: '',
       tagline: 'High quality Indian agricultural produce for international B2B export.',
       description: 'Carefully harvested and processed under sterile standards for global export.',
-      category_id: categories[0]?.id || undefined,
+      category_id: defaultCat?.id || undefined,
+      category: defaultCat,
       grade: 'Export Grade 1',
       moq: '500 KG / 1 MT',
       packaging: 'Multi-layer Kraft paper sacks or food-grade bulk drums',
@@ -107,51 +128,52 @@ export default function AdminProductsPage() {
     if (!selectedProduct || isSaving) return;
 
     if (!selectedProduct.title?.trim()) {
-      showToast('Unable to save product. Title is required.');
-      return;
-    }
-    if (!selectedProduct.slug?.trim()) {
-      showToast('Unable to save product. Slug is required.');
+      showToast('Unable to save product. Title is required.', true);
       return;
     }
     if (!selectedProduct.description?.trim()) {
-      showToast('Unable to save product. Description is required.');
+      showToast('Unable to save product. Description is required.', true);
       return;
     }
 
     try {
       setIsSaving(true);
 
-      const sanitizedSlug = selectedProduct.slug
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9-_]/g, '-');
+      // Preserve existing valid slug, or auto-generate from title if empty or placeholder
+      const isPlaceholder = !selectedProduct.slug || selectedProduct.slug.startsWith('new-commodity-');
+      const finalSlug = (!isPlaceholder && selectedProduct.slug.trim())
+        ? selectedProduct.slug.toLowerCase().trim().replace(/[^a-z0-9-_]/g, '-')
+        : generateSlug(selectedProduct.title);
 
       const validId = isValidUUID(selectedProduct.id) ? selectedProduct.id : generateUUID();
+      const resolvedCat = categories.find(
+        (c) => c.id === selectedProduct.category_id || c.slug === selectedProduct.category_id
+      ) || selectedProduct.category || categories[0];
 
       const productToSave: Product = {
         ...selectedProduct,
         id: validId,
-        slug: sanitizedSlug,
+        slug: finalSlug,
         title: selectedProduct.title.trim(),
         description: selectedProduct.description.trim(),
+        category_id: resolvedCat?.id || selectedProduct.category_id,
+        category: resolvedCat,
       };
 
       const result = await saveProduct(productToSave);
 
       if (!result.success) {
         console.error('Save product failed:', result.error);
-        showToast(result.error || 'Unable to save product. Please check the required fields and try again.');
+        showToast(result.error || 'Unable to save product. Please check the required fields and try again.', true);
         return;
       }
 
-      await loadData();
-      setSelectedProduct(productToSave);
+      await loadData(validId);
       setIsEditing(false);
       showToast('Product saved successfully.');
     } catch (err: any) {
       console.error('Unexpected save error:', err);
-      showToast('Unable to save product. Please check the required fields and try again.');
+      showToast('Unable to save product. Please check the required fields and try again.', true);
     } finally {
       setIsSaving(false);
     }
@@ -164,15 +186,14 @@ export default function AdminProductsPage() {
         setIsSaving(true);
         const result = await deleteProduct(id);
         if (!result.success) {
-          showToast(result.error || 'Unable to delete product.');
+          showToast(result.error || 'Unable to delete product.', true);
           return;
         }
         await loadData();
-        setSelectedProduct((prev) => (prev?.id === id ? null : prev));
         showToast('Product deleted successfully.');
       } catch (err: any) {
         console.error('Delete product error:', err);
-        showToast('Unable to delete product.');
+        showToast('Unable to delete product.', true);
       } finally {
         setIsSaving(false);
       }
@@ -259,8 +280,15 @@ export default function AdminProductsPage() {
       />
 
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 px-5 py-3 rounded-xl bg-gradient-to-r from-brand-green to-brand-lime text-navy-dark font-extrabold text-sm shadow-glow-green animate-bounce">
-          ✓ {toastMessage}
+        <div
+          className={`fixed bottom-6 right-6 z-50 px-5 py-3 rounded-xl font-extrabold text-sm shadow-xl animate-bounce flex items-center gap-2 ${
+            isToastError
+              ? 'bg-red-600 text-white border border-red-700'
+              : 'bg-gradient-to-r from-brand-green to-brand-lime text-navy-dark shadow-glow-green'
+          }`}
+        >
+          <span>{isToastError ? '✕' : '✓'}</span>
+          <span>{toastMessage}</span>
         </div>
       )}
 
@@ -296,6 +324,11 @@ export default function AdminProductsPage() {
               }}
               className="admin-field py-2.5 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[#17212B] text-xs font-semibold focus:outline-none focus:border-brand-green w-full sm:w-auto"
             >
+              {selectedProduct && !products.some((p) => p.id === selectedProduct.id) && (
+                <option value={selectedProduct.id}>
+                  {selectedProduct.title || 'New Product'} (Draft - Unsaved)
+                </option>
+              )}
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.title} ({p.published ? 'Published' : 'Draft'})
@@ -382,32 +415,27 @@ export default function AdminProductsPage() {
                     />
                   </div>
 
-                  {/* Slug */}
-                  <div>
-                    <label className="block text-xs font-extrabold text-stone-900 uppercase tracking-wider mb-1">
-                      Slug (URL)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={selectedProduct.slug}
-                      onChange={(e) =>
-                        setSelectedProduct({ ...selectedProduct, slug: e.target.value })
-                      }
-                      className="admin-field w-full py-2.5 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[#17212B] text-sm focus:outline-none focus:border-brand-green focus:ring-2 focus:ring-brand-green/20 font-mono text-xs"
-                    />
-                  </div>
-
                   {/* Category */}
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-extrabold text-stone-900 uppercase tracking-wider mb-1">
                       Category
                     </label>
                     <select
-                      value={selectedProduct.category_id || ''}
-                      onChange={(e) =>
-                        setSelectedProduct({ ...selectedProduct, category_id: e.target.value })
+                      value={
+                        selectedProduct.category_id ||
+                        selectedProduct.category?.id ||
+                        categories.find((c) => c.slug === selectedProduct.category?.slug)?.id ||
+                        ''
                       }
+                      onChange={(e) => {
+                        const newCatId = e.target.value;
+                        const matchingCat = categories.find((c) => c.id === newCatId);
+                        setSelectedProduct({
+                          ...selectedProduct,
+                          category_id: newCatId,
+                          category: matchingCat,
+                        });
+                      }}
                       className="admin-field w-full py-2.5 px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[#17212B] text-sm focus:outline-none focus:border-brand-green focus:ring-2 focus:ring-brand-green/20"
                     >
                       {categories.map((c) => (
@@ -745,7 +773,7 @@ export default function AdminProductsPage() {
                   <Eye className="w-3.5 h-3.5" /> Live Card Preview
                 </span>
                 <a
-                  href={`/products/${selectedProduct.slug}`}
+                  href={`/products/${selectedProduct.slug || generateSlug(selectedProduct.title)}`}
                   target="_blank"
                   className="text-xs font-bold text-brand-green hover:underline flex items-center gap-1"
                 >
@@ -765,7 +793,13 @@ export default function AdminProductsPage() {
                   />
                   <div className="absolute top-4 left-4">
                     <span className="inline-block px-3 py-1 rounded-full bg-stone-900/90 text-[11px] font-bold text-white uppercase shadow-sm">
-                      {categories.find((c) => c.id === selectedProduct.category_id)?.name || 'Spices'}
+                      {categories.find(
+                        (c) =>
+                          c.id === (selectedProduct.category_id || selectedProduct.category?.id) ||
+                          c.slug === (selectedProduct.category_id || selectedProduct.category?.slug)
+                      )?.name ||
+                        selectedProduct.category?.name ||
+                        'Spices & Seasonings'}
                     </span>
                   </div>
                 </div>

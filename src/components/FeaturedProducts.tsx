@@ -23,7 +23,11 @@ export default function FeaturedProducts({
 
   const filteredProducts = products.filter((p) => {
     if (selectedCategory === 'all') return true;
-    return p.category_id === selectedCategory || p.category?.slug === selectedCategory;
+    const target = selectedCategory.toLowerCase();
+    const pCatId = p.category_id?.toLowerCase();
+    const pObjId = p.category?.id?.toLowerCase();
+    const pSlug = p.category?.slug?.toLowerCase();
+    return pCatId === target || pObjId === target || pSlug === target;
   });
 
   return (
@@ -81,9 +85,14 @@ export default function FeaturedProducts({
           </button>
 
           {categories.map((cat) => {
-            const count = products.filter(
-              (p) => p.category_id === cat.id || p.category?.slug === cat.slug
-            ).length;
+            const catId = cat.id.toLowerCase();
+            const catSlug = cat.slug.toLowerCase();
+            const count = products.filter((p) => {
+              const pCatId = p.category_id?.toLowerCase();
+              const pObjId = p.category?.id?.toLowerCase();
+              const pSlug = p.category?.slug?.toLowerCase();
+              return pCatId === catId || pObjId === catId || pSlug === catSlug;
+            }).length;
 
             return (
               <button

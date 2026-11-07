@@ -236,7 +236,7 @@ export default function AdminDashboardPage() {
                         </td>
 
                         <td className="py-4 px-4 font-bold text-stone-900">
-                          {p.category?.name || 'General'}
+                          {p.category?.name || categories.find((c) => c.id === p.category_id)?.name || 'General'}
                         </td>
 
                         <td className="py-4 px-4 text-stone-800 font-medium">
