@@ -58,13 +58,23 @@ let _supabaseInstance: SupabaseClient | null = null;
 let _cachedUrl = '';
 let _cachedKey = '';
 
+const DEFAULT_SUPABASE_HOST = 'ocojbfytwcjvkljqjsow.supabase.co';
+
+const getEffectiveSupabaseUrl = (rawUrl: string): string => {
+  if (typeof window !== 'undefined' && rawUrl.includes(DEFAULT_SUPABASE_HOST)) {
+    return `${window.location.origin}/sb`;
+  }
+  return rawUrl;
+};
+
 export const getSupabase = (): SupabaseClient | null => {
   const { url, key, isConfigured } = getSupabaseCredentials();
   if (!isConfigured) return null;
-  if (!_supabaseInstance || _cachedUrl !== url || _cachedKey !== key) {
-    _cachedUrl = url;
+  const effectiveUrl = getEffectiveSupabaseUrl(url);
+  if (!_supabaseInstance || _cachedUrl !== effectiveUrl || _cachedKey !== key) {
+    _cachedUrl = effectiveUrl;
     _cachedKey = key;
-    _supabaseInstance = createClient(url, key);
+    _supabaseInstance = createClient(effectiveUrl, key);
   }
   return _supabaseInstance;
 };
@@ -171,11 +181,19 @@ export const enrichProductsWithCategories = (
     }
 
     const finalCategoryId = resolvedCategory?.id || p.category_id;
+    const normalizedImages = Array.isArray(p.images)
+      ? p.images.map((img) =>
+          img.image_url?.startsWith(`https://${DEFAULT_SUPABASE_HOST}/`)
+            ? { ...img, image_url: img.image_url.replace(`https://${DEFAULT_SUPABASE_HOST}/`, '/sb/') }
+            : img
+        )
+      : p.images;
 
     return {
       ...p,
       category_id: finalCategoryId,
       category: resolvedCategory || p.category,
+      images: normalizedImages,
     };
   });
 };
