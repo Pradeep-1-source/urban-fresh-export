@@ -121,12 +121,14 @@ const getLocalOverride = <T>(key: string, fallback: T): T => {
   }
 };
 
-export const setLocalOverride = <T>(key: string, data: T): void => {
-  if (typeof window === 'undefined') return;
+export const setLocalOverride = <T>(key: string, data: T): boolean => {
+  if (typeof window === 'undefined') return true;
   try {
     localStorage.setItem(`uf_${key}`, JSON.stringify(data));
+    return true;
   } catch (e) {
     console.error('Error saving local override', e);
+    return false;
   }
 };
 
@@ -741,33 +743,18 @@ export async function saveCategory(category: Category): Promise<SaveResult> {
     sort_order: typeof category.sort_order === 'number' ? category.sort_order : 0,
   };
 
-  // 1. Update local categories override immediately so it shows & updates instantly
   const currentCategories = await fetchAllCategoriesAdmin();
-  const existingIdx = currentCategories.findIndex((c) => c.id === catId || c.slug === sanitizedSlug);
-  let updatedCategories: Category[];
-  if (existingIdx >= 0) {
-    updatedCategories = [...currentCategories];
-    updatedCategories[existingIdx] = normalizedCategory;
-  } else {
-    updatedCategories = [...currentCategories, normalizedCategory];
+  const slugConflict = currentCategories.find(
+    (c) => c.id !== catId && c.slug?.toLowerCase() === sanitizedSlug
+  );
+  if (slugConflict) {
+    return {
+      success: false,
+      error: `A category with slug "${sanitizedSlug}" already exists ("${slugConflict.name}"). Please choose a unique slug.`,
+    };
   }
-  setLocalOverride('categories', updatedCategories);
 
-  // 2. Cascade update to all local products that belong to this category
-  const localProducts = getLocalOverride<Product[]>('products', defaultProducts);
-  const updatedLocalProducts = localProducts.map((p) => {
-    if (p.category_id === catId || p.category?.id === catId || p.category?.slug === sanitizedSlug) {
-      return {
-        ...p,
-        category_id: catId,
-        category: normalizedCategory,
-      };
-    }
-    return p;
-  });
-  setLocalOverride('products', updatedLocalProducts);
-
-  // 3. Sync to Supabase cloud database if connected
+  // 1. Sync to Supabase cloud database FIRST if connected
   const client = getClient();
   if (isSupabaseConfigured() && client) {
     try {
@@ -781,28 +768,93 @@ export async function saveCategory(category: Category): Promise<SaveResult> {
         sort_order: normalizedCategory.sort_order,
       };
 
-      const { error } = await client
-        .from('categories')
-        .upsert(categoryRow, { onConflict: 'id' });
+      const existsLocally = currentCategories.some((c) => c.id === catId);
+      let savedRows: any[] | null = null;
 
-      if (error) {
-        console.error('Supabase saveCategory failed:', error);
-        if (error.message?.includes('duplicate key') || error.message?.includes('unique constraint')) {
-          return { success: false, error: 'A category with this URL slug already exists. Please choose a unique slug.' };
+      if (existsLocally) {
+        const { data: updatedRows, error: updateErr } = await client
+          .from('categories')
+          .update({
+            name: categoryRow.name,
+            slug: categoryRow.slug,
+            description: categoryRow.description,
+            image_url: categoryRow.image_url,
+            published: categoryRow.published,
+            sort_order: categoryRow.sort_order,
+          })
+          .eq('id', catId)
+          .select();
+
+        if (updateErr) {
+          console.error('Supabase update category failed:', updateErr);
+          if (updateErr.message?.includes('duplicate key') || updateErr.message?.includes('unique constraint')) {
+            return { success: false, error: 'A category with this URL slug already exists. Please choose a unique slug.' };
+          }
+          return { success: false, error: `Cloud database update failed: ${updateErr.message}` };
         }
-        return {
-          success: true,
-          error: `Saved locally! Cloud sync note: ${error.message}`,
-        };
+        savedRows = updatedRows;
+      }
+
+      if (!savedRows || savedRows.length === 0) {
+        const { data: upsertedRows, error: upsertErr } = await client
+          .from('categories')
+          .upsert(categoryRow, { onConflict: 'id' })
+          .select();
+
+        if (upsertErr) {
+          console.error('Supabase saveCategory failed:', upsertErr);
+          if (upsertErr.message?.includes('duplicate key') || upsertErr.message?.includes('unique constraint')) {
+            return { success: false, error: 'A category with this URL slug already exists. Please choose a unique slug.' };
+          }
+          return { success: false, error: `Cloud database save failed: ${upsertErr.message}` };
+        }
+
+        if (!upsertedRows || upsertedRows.length === 0) {
+          return {
+            success: false,
+            error: 'Database did not confirm saving the category. Please check your Supabase permissions (RLS policies).',
+          };
+        }
       }
     } catch (e: any) {
       console.error('Supabase saveCategory failed with exception:', e);
       return {
-        success: true,
-        error: `Saved locally! Cloud sync note: ${e?.message || 'Database unreachable'}`,
+        success: false,
+        error: `Database error: ${e?.message || 'Failed to save category to cloud database.'}`,
       };
     }
   }
+
+  // 2. Update local categories override cache
+  const existingIdx = currentCategories.findIndex((c) => c.id === catId);
+  let updatedCategories: Category[];
+  if (existingIdx >= 0) {
+    updatedCategories = [...currentCategories];
+    updatedCategories[existingIdx] = normalizedCategory;
+  } else {
+    updatedCategories = [...currentCategories, normalizedCategory];
+  }
+  const savedLocally = setLocalOverride('categories', updatedCategories);
+  if (!savedLocally && !isSupabaseConfigured()) {
+    return {
+      success: false,
+      error: 'Unable to save category locally (browser storage full). Please connect Supabase or clear unused data.',
+    };
+  }
+
+  // 3. Cascade update to all local products that belong to this category
+  const localProducts = getLocalOverride<Product[]>('products', defaultProducts);
+  const updatedLocalProducts = localProducts.map((p) => {
+    if (p.category_id === catId || p.category?.id === catId) {
+      return {
+        ...p,
+        category_id: catId,
+        category: normalizedCategory,
+      };
+    }
+    return p;
+  });
+  setLocalOverride('products', updatedLocalProducts);
 
   return { success: true };
 }
@@ -812,12 +864,27 @@ export async function deleteCategory(categoryId: string): Promise<SaveResult> {
     return { success: false, error: 'Category ID is required.' };
   }
 
-  // 1. Remove from local categories override
-  const currentCategories = await fetchAllCategoriesAdmin();
+  // 1. Delete from Supabase FIRST if connected
+  const client = getClient();
+  if (isSupabaseConfigured() && client) {
+    try {
+      const { error } = await client.from('categories').delete().eq('id', categoryId);
+      if (error) {
+        console.error('Supabase deleteCategory failed:', error);
+        return { success: false, error: `Cloud database deletion failed: ${error.message}` };
+      }
+    } catch (e: any) {
+      console.error('Supabase deleteCategory failed with exception:', e);
+      return { success: false, error: `Database error: ${e?.message || 'Delete failed'}` };
+    }
+  }
+
+  // 2. Remove from local categories override
+  const currentCategories = getLocalOverride<Category[]>('categories', defaultCategories);
   const updatedCategories = currentCategories.filter((c) => c.id !== categoryId);
   setLocalOverride('categories', updatedCategories);
 
-  // 2. Cascade delete from local products
+  // 3. Cascade delete from local products
   const localProducts = getLocalOverride<Product[]>('products', defaultProducts);
   const updatedLocalProducts = localProducts.map((p) => {
     if (p.category_id === categoryId || p.category?.id === categoryId) {
@@ -827,19 +894,6 @@ export async function deleteCategory(categoryId: string): Promise<SaveResult> {
     return p;
   });
   setLocalOverride('products', updatedLocalProducts);
-
-  // 3. Delete from Supabase if connected
-  const client = getClient();
-  if (isSupabaseConfigured() && client) {
-    try {
-      const { error } = await client.from('categories').delete().eq('id', categoryId);
-      if (error) {
-        console.error('Supabase deleteCategory failed:', error);
-      }
-    } catch (e: any) {
-      console.error('Supabase deleteCategory failed with exception:', e);
-    }
-  }
 
   return { success: true };
 }

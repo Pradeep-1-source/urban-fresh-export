@@ -16,6 +16,7 @@ export default function AdminCategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isToastError, setIsToastError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -25,17 +26,26 @@ export default function AdminCategoriesPage() {
 
   const loadCategories = async () => {
     setLoading(true);
-    const data = await fetchAllCategoriesAdmin();
-    setCategories(data);
-    if (data.length > 0 && !selectedCategory) {
-      setSelectedCategory(data[0]);
+    try {
+      const data = await fetchAllCategoriesAdmin();
+      setCategories(data);
+      if (data.length > 0 && !selectedCategory) {
+        setSelectedCategory(data[0]);
+      }
+    } catch (e) {
+      console.error('Failed to load categories:', e);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, isError = false) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    setIsToastError(isError);
+    setTimeout(() => {
+      setToastMessage(null);
+      setIsToastError(false);
+    }, 3800);
   };
 
   const isSelectedNew = Boolean(
@@ -81,7 +91,7 @@ export default function AdminCategoriesPage() {
     if (!selectedCategory || isSaving) return;
 
     if (!selectedCategory.name?.trim()) {
-      showToast('Category name is required.');
+      showToast('Category name is required.', true);
       return;
     }
 
@@ -104,18 +114,21 @@ export default function AdminCategoriesPage() {
 
       const result = await saveCategory(catToSave);
       if (!result.success) {
-        showToast(result.error || 'Unable to save category.');
+        showToast(result.error || 'Unable to save category.', true);
         return;
       }
 
       const reloaded = await fetchAllCategoriesAdmin();
       setCategories(reloaded);
-      const found = reloaded.find((c) => c.id === catToSave.id || c.slug === catToSave.slug) || catToSave;
+      const found =
+        reloaded.find((c) => c.id === catToSave.id) ||
+        reloaded.find((c) => c.slug === catToSave.slug) ||
+        catToSave;
       setSelectedCategory(found);
-      showToast(result.error ? result.error : 'Category saved and updated successfully!');
+      showToast('Category saved and updated successfully!');
     } catch (err: any) {
       console.error('Error saving category:', err);
-      showToast('Unable to save category. Please try again.');
+      showToast('Unable to save category. Please try again.', true);
     } finally {
       setIsSaving(false);
     }
@@ -128,7 +141,7 @@ export default function AdminCategoriesPage() {
         setIsSaving(true);
         const result = await deleteCategory(id);
         if (!result.success) {
-          showToast(result.error || 'Unable to delete category.');
+          showToast(result.error || 'Unable to delete category.', true);
           return;
         }
         const reloaded = await fetchAllCategoriesAdmin();
@@ -137,7 +150,7 @@ export default function AdminCategoriesPage() {
         showToast('Category removed successfully.');
       } catch (err: any) {
         console.error('Error deleting category:', err);
-        showToast('Unable to delete category.');
+        showToast('Unable to delete category.', true);
       } finally {
         setIsSaving(false);
       }
@@ -152,8 +165,15 @@ export default function AdminCategoriesPage() {
       />
 
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 px-5 py-3 rounded-xl bg-gradient-to-r from-brand-green to-brand-lime text-navy-dark font-extrabold text-sm shadow-glow-green animate-bounce">
-          ✓ {toastMessage}
+        <div
+          className={`fixed bottom-6 right-6 z-50 px-5 py-3 rounded-xl font-extrabold text-sm shadow-xl animate-bounce flex items-center gap-2 ${
+            isToastError
+              ? 'bg-red-600 text-white border border-red-700'
+              : 'bg-gradient-to-r from-brand-green to-brand-lime text-navy-dark shadow-glow-green'
+          }`}
+        >
+          <span>{isToastError ? '✕' : '✓'}</span>
+          <span>{toastMessage}</span>
         </div>
       )}
 
